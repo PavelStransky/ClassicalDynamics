@@ -3,8 +3,9 @@
 # Driver for the dense Liouvillian calculations of number-conserving-BH-paper-TODO.md, on IPNP36
 # (640 GB, where it runs them up to N = 20) or on the laptop (32 GB, up to N = 16).  It
 # runs many parameter points of BHNumberConservingLiouvillian.jl in parallel (Distributed, one BLAS
-# thread per worker - LAPACK's nonsymmetric eigensolver gains almost nothing from threads, so the
-# parallelism belongs across points), writes one line of statistics per point into a table and,
+# thread per worker - LAPACK's nonsymmetric eigensolver gains at most ~2x from 8 threads, and on the
+# laptop 8 single-thread workers already saturate the machine, so the parallelism belongs across
+# points), writes one line of statistics per point into a table and,
 # where the task asks for it, the eigenvalues themselves, so that the analysis items (C4 bootstrap,
 # K4 unfolding, K7 edge control, C10 form factor, K6 gap fits) never have to diagonalise again.
 #
@@ -24,15 +25,15 @@
 #   asymmetric  C11    Gamma_- = Gamma_+ / 2 (Gsym = eta / N) at the chaotic point, N = 8 ... 16
 #   dsff        C10    N = 12, 41 values of g in [-20.5, -19.5] at eta = 3: the ensemble over
 #                      which the dissipative spectral form factor is averaged
-#   points      -      any (g, eta) the user asks for: every combination of --g and --eta (and
-#                      --kappa, default 0.3), N = 12, 14, 16 unless --N is given; sectors 0 and 1,
-#                      eigenvalues saved, reflection parity resolved where eta = 0
+#
+# A single point at any (N, g, eta, kappa) is computed by BHNumberConservingLiouvillianPoint.jl,
+# which also holds everything about one point that the workers here use (Point, ComputePoint, the
+# table columns and the spectrum files), so both write the same format.
 #
 # Usage (from the repository root; everything is resumable - points already in the table are
 # skipped, so an interrupted run is simply restarted):
 #
 #   julia BHNumberConservingLiouvillianMap.jl <task> [--workers n] [--memory GB] [--N 8,10] [--stride k]
-#   julia BHNumberConservingLiouvillianMap.jl points --g -30,-15 --eta 4,5 [--kappa 0.3] [--N 12,14,16]
 #
 # --workers  number of worker processes (default 20, capped at the number of CPU threads - 2)
 # --memory   RAM the running points may hold together, in GB (default: 70% of the machine).  Each
@@ -61,35 +62,26 @@
 #       (NaN when the q = 0 sector was not computed); lead_* is the slowest decaying mode found.
 #   spectra/<task>/L3_N<N>_g<g>_e<eta>_k<kappa>_s<Gsym>_<S>.txt
 #                               two columns (Re, Im) per sector - for the tasks that save them
+#
+# ON SCREEN: a header with the machine, the settings and, for every N to compute, the dimension of
+# each Liouvillian block diagonalised (exact, from SectorDimensions), the memory of one dense copy
+# and of a running point; then a time-stamped line when a point starts (worker, blocks, memory in
+# use) and when it ends (wall and diagonalisation time, gap, number of steady states, clean <|z|>,
+# elapsed time and an ETA from the cost - d^3 - of the points finished so far); from N = 14 on, the
+# workers also report each block as it is done.
 
 using Distributed
 using Printf
+using Dates
 
 const TASKS = ("plane", "cut-eta3", "cut-g20", "eta0", "reference", "kappa", "kappa0",
-               "asymmetric", "dsff", "points")
-
-const RESULTS = get(ENV, "BH_RESULTS_DIR",
-    joinpath(homedir(), "results", "bh", "number-conserving", "quantum", "3"))
-
-const SECTOR_LABELS = ("m1", "m0", "m0p", "m0m")
-const WINDOWS = ("bulk", "w8", "w12", "w16")
-const STATISTICS = ("n", "var", "small", "r", "cos")
-
-ColumnNames() = vcat(["N", "g", "eta", "kappa", "Gsym", "seconds", "zeros", "gap", "lead_re", "lead_im"],
-                     [s * "_" * c for s in SECTOR_LABELS for c in vcat(["dim", "real"],
-                         [w * "_" * x for w in WINDOWS for x in STATISTICS])])
+               "asymmetric", "dsff")
 
 
 # ---------------------------------------------------------------------------------------------
-# The points of every task
+# The points of every task (Point, PointKey, PointMemory and the table columns are defined in
+# BHNumberConservingLiouvillianPoint.jl, included below on the master and on every worker)
 # ---------------------------------------------------------------------------------------------
-
-""" One unit of work: a parameter point at one N, which sectors to diagonalise (`only = nothing`
-    means all, i.e. q = 0 and q = 2 pi / 3, the third being the conjugate of the second), whether
-    to resolve the reflection parity, and whether to save the eigenvalues. """
-Point(N, g, η; κ = 0.3, Γsym = 0.0, only = nothing, parity = false, save = true) =
-    (N = N, g = float(g), η = float(η), κ = float(κ), Γsym = float(Γsym), only = only,
-     parity = parity, save = save)
 
 const CHAOTIC = (-20.0, 3.0)
 const REFERENCE_POINTS = ((-20.0, 3.0), (-20.0, 1.0), (-20.0, 0.0), (-4.0, 3.0))
@@ -97,9 +89,8 @@ const REFERENCE_POINTS = ((-20.0, 3.0), (-20.0, 1.0), (-20.0, 0.0), (-4.0, 3.0))
 """ The points of a task.  `Ns` replaces the task's own list of boson numbers (the default lists
     are the ones sized for the laptop; IPNP36 runs the same tasks at larger N), and `stride` keeps
     every stride-th value of the task's g axis (and of the η axis of the plane) - so that, e.g., the
-    plane can be done at N = 14 on every second point of the classical grid.  `gs`, `ηs` and `κ`
-    are read only by the task points, which has no parameter axes of its own. """
-function TaskPoints(task; Ns = nothing, stride = 1, gs = nothing, ηs = nothing, κ = 0.3)
+    plane can be done at N = 14 on every second point of the classical grid. """
+function TaskPoints(task; Ns = nothing, stride = 1)
     Pick(values) = collect(values)[1:stride:end]
     Numbers(default) = isnothing(Ns) ? default : Ns
 
@@ -139,38 +130,22 @@ function TaskPoints(task; Ns = nothing, stride = 1, gs = nothing, ηs = nothing,
 
     elseif task == "dsff"
         return [Point(N, g, 3.0; only = [1]) for N in Numbers([12]) for g in LinRange(-20.5, -19.5, 41)]
-
-    elseif task == "points"
-        (isnothing(gs) || isnothing(ηs)) && error("task points needs --g and --eta, e.g. --g -30,-15 --eta 4,5")
-        return [Point(N, g, η; κ = κ, parity = η == 0) for N in Numbers([12, 14, 16]) for g in gs for η in ηs]
     end
 
     error("unknown task $task; one of $(join(TASKS, ", "))")
-end
-
-PointKey(N, g, η, κ, Γsym) = @sprintf("%d_%.4f_%.4f_%.4f_%.6f", N, g, η, κ, Γsym)
-PointKey(point) = PointKey(point.N, point.g, point.η, point.κ, point.Γsym)
-
-""" Memory a point holds while it runs, in GB: dense copies of its largest sector (block, LAPACK
-    workspace and Hessenberg copy; the parity split adds the reflection matrix and its
-    eigenvectors) plus the Julia process itself. """
-function PointMemory(point)
-    n = binomial(point.N + 2, 2)^2 / 3
-    copies = point.parity && point.η == 0 ? 5 : 3
-    return copies * 16 * n^2 / 1e9 + 0.4
 end
 
 PointCost(point) = (binomial(point.N + 2, 2)^2 / 3)^3 * (isnothing(point.only) ? 2 : length(point.only))
 
 
 # ---------------------------------------------------------------------------------------------
-# Worker side
+# Workers: one BLAS thread each, the per-point code of BHNumberConservingLiouvillianPoint.jl
 # ---------------------------------------------------------------------------------------------
 
 function Arguments(arguments)
     options = Dict("workers" => string(clamp(Sys.CPU_THREADS - 2, 1, 20)),
                    "memory" => string(round(0.7 * Sys.total_memory() / 1e9, digits = 1)),
-                   "N" => "", "stride" => "1", "g" => "", "eta" => "", "kappa" => "0.3")
+                   "N" => "", "stride" => "1")
     task = ""
     i = 1
     while i <= length(arguments)
@@ -199,94 +174,56 @@ addprocs(parse(Int, OPTIONS["workers"]))
 @everywhere using LinearAlgebra
 @everywhere using Printf
 @everywhere BLAS.set_num_threads(1)
-@everywhere include(joinpath($(@__DIR__), "BHNumberConservingLiouvillian.jl"))
-
-@everywhere begin
-
-    const WINDOW_CUTS = Dict("bulk" => nothing, "w8" => -8.0, "w12" => -12.0, "w16" => -16.0)
-
-    """ (n, var(s), P(s < 1/2), <|z|>, -<cos>) of one sector in one window, NaN when the window
-        holds too few eigenvalues for the local unfolding (4 x neighbours). """
-    function WindowRow(values, window; neighbours = 30, keep = 0.5)
-        cut = WINDOW_CUTS[window]
-        decaying = count(z -> abs(z) > 1e-8 && (isnothing(cut) || real(z) >= cut), values)
-        (decaying <= 4 * neighbours || length(values) <= 4 * neighbours + 1) && return fill(NaN, 5)
-
-        spacings = NearestNeighbourSpacings(values; neighbours = neighbours, keep = keep, window = cut)
-        ratios = ComplexSpacingRatios(values; neighbours = neighbours, keep = keep, window = cut)
-        summary = StatisticsSummary(spacings, ratios)
-        return [summary.count, summary.varianceSpacing, summary.smallSpacings,
-                summary.meanRadius, summary.minusCosine]
-    end
-
-    SectorLabel(s) = s.parity == 1 ? "m0p" : s.parity == -1 ? "m0m" : "m$(s.m)"
-
-    SpectrumFile(directory, point, label) = joinpath(directory,
-        @sprintf("L3_N%02d_g%.4f_e%.4f_k%.4f_s%.6f_%s.txt", point.N, point.g, point.η, point.κ,
-                 point.Γsym, label))
-
-    """ Everything about one point, as the list of values of one table line. """
-    function ComputePoint(point, spectraDirectory, labels, windows)
-        p = LiouvillianParameters(3, point.N; g = point.g, η = point.η, κ = point.κ,
-                                  Γsym = point.Γsym)
-        seconds = @elapsed sectors = SectorSpectra(p; verbose = false, only = point.only,
-                                                   parity = point.parity)
-
-        # q = 4 pi / 3 is the complex conjugate of q = 2 pi / 3 - a duplicate, not a new sample
-        sectors = [s for s in sectors if s.m <= p.L - s.m || s.m == 0]
-
-        hasZero = any(s.m == 0 for s in sectors)
-        zeroCount = hasZero ? sum(count(z -> abs(z) < 1e-8, s.values) for s in sectors if s.m == 0) : -1
-        decaying = vcat([filter(z -> abs(z) > 1e-8, s.values) for s in sectors]...)
-        lead = decaying[argmax(real.(decaying))]
-        gap = hasZero ? -real(lead) : NaN
-
-        columns = Dict{String, Vector{Float64}}()
-        for s in sectors
-            label = SectorLabel(s)
-            real_ = count(z -> abs(imag(z)) < 1e-9 * max(1.0, abs(z)), s.values) / length(s.values)
-            columns[label] = vcat([length(s.values), real_],
-                                  vcat([WindowRow(s.values, w) for w in windows]...))
-
-            if point.save
-                open(SpectrumFile(spectraDirectory, point, label), "w") do io
-                    for z in s.values
-                        @printf(io, "%.15e\t%.15e\n", real(z), imag(z))
-                    end
-                end
-            end
-        end
-
-        width = 2 + 5 * length(windows)
-        row = [point.N, point.g, point.η, point.κ, point.Γsym, seconds, zeroCount, gap,
-               real(lead), imag(lead)]
-        for label in labels
-            append!(row, get(columns, label, fill(NaN, width)))
-        end
-        return row
-    end
-end
+@everywhere include(joinpath($(@__DIR__), "BHNumberConservingLiouvillianPoint.jl"))
 
 
 # ---------------------------------------------------------------------------------------------
 # Master: queue with a memory budget, resumable table
 # ---------------------------------------------------------------------------------------------
 
-function ReadDone(table)
-    done = Set{String}()
-    isfile(table) || return done
-    for line in eachline(table)
-        startswith(line, "#") && continue
-        fields = split(line, '\t')
-        length(fields) < 5 && continue
-        push!(done, PointKey(round(Int, parse(Float64, fields[1])), parse(Float64, fields[2]),
-                             parse(Float64, fields[3]), parse(Float64, fields[4]),
-                             parse(Float64, fields[5])))
-    end
-    return done
+""" A parameter axis in one line: the values themselves when there are few, else count and range. """
+function Axis(values)
+    unique_ = sort(unique(values))
+    return length(unique_) <= 10 ? join([@sprintf("%g", x) for x in unique_], ", ") :
+                                   @sprintf("%d values in [%g, %g]", length(unique_), unique_[1], unique_[end])
 end
 
-FormatValue(x) = isnan(x) ? "NaN" : isinteger(x) && abs(x) < 1e9 ? string(Int(x)) : @sprintf("%.10g", x)
+function PrintPlan(points, queue, table, spectraDirectory, budget)
+    println("=" ^ 100)
+    @printf("BHNumberConservingLiouvillianMap.jl, task %s - started %s on %s\n", TASK, Stamp(), gethostname())
+    @printf("  Julia %s, %d CPU threads, %.1f GB RAM; %d worker%s with 1 BLAS thread each, memory budget %.1f GB\n",
+            VERSION, Sys.CPU_THREADS, Sys.total_memory() / 1e9, nworkers(), nworkers() == 1 ? "" : "s", budget)
+    @printf("  table    %s\n  spectra  %s\n", table, spectraDirectory)
+    @printf("  %d points, %d already done, %d to compute (largest first)\n",
+            length(points), length(points) - length(queue), length(queue))
+
+    if !isempty(queue)
+        @printf("  to compute: N = %s;  g = %s;  η = %s;  κ = %s\n", Axis([p.N for p in queue]),
+                Axis([p.g for p in queue]), Axis([p.η for p in queue]), Axis([p.κ for p in queue]))
+        println("\n     N    d_N   d_N^2 = (N, N) block   one copy   memory/point   points   Liouvillian blocks diagonalised")
+        groups = Dict{Tuple{Int, String}, Vector{Any}}()
+        for p in queue
+            push!(get!(groups, (p.N, SectorText(p)), []), p)
+        end
+        for ((N, text), members) in sort(collect(groups), by = first)
+            d = binomial(N + 2, 2)
+            @printf("  %4d  %5d   %20d   %5.2f GB   %9.1f GB   %6d   %s\n", N, d, d^2,
+                    CopyMemory(members[1]), PointMemory(members[1]), length(members), text)
+        end
+
+        # the scheduler starts a point above the budget anyway once nothing else is running
+        ram = Sys.total_memory() / 1e9
+        for p in unique(p -> (p.N, PointMemory(p)), queue)
+            memory = PointMemory(p)
+            memory > budget || continue
+            @printf("  ! N = %d%s needs ~%.1f GB, more than the memory budget: such points run one at a time%s\n",
+                    p.N, p.parity && p.η == 0 ? " with the parity split" : "", memory,
+                    memory > ram ? @sprintf(" - and more than the %.1f GB of RAM here, so it will swap or fail", ram) : "")
+        end
+    end
+    println("=" ^ 100)
+    flush(stdout)
+end
 
 function Run()
     mkpath(RESULTS)
@@ -294,19 +231,15 @@ function Run()
     spectraDirectory = joinpath(RESULTS, "spectra", TASK)
     mkpath(spectraDirectory)
 
-    List(name) = isempty(OPTIONS[name]) ? nothing : parse.(Float64, split(OPTIONS[name], ','))
     points = TaskPoints(TASK; Ns = isempty(OPTIONS["N"]) ? nothing : parse.(Int, split(OPTIONS["N"], ',')),
-                        stride = parse(Int, OPTIONS["stride"]), gs = List("g"), ηs = List("eta"),
-                        κ = parse(Float64, OPTIONS["kappa"]))
+                        stride = parse(Int, OPTIONS["stride"]))
 
     done = ReadDone(table)
     queue = sort([p for p in points if !(PointKey(p) in done)], by = PointCost, rev = true)
     budget = parse(Float64, OPTIONS["memory"])
 
-    @printf("Task %s: %d points, %d already done, %d to compute on %d workers (memory budget %.1f GB)\n",
-            TASK, length(points), length(points) - length(queue), length(queue), nworkers(), budget)
-    @printf("Table: %s\n", table)
-    isempty(queue) && return
+    PrintPlan(points, queue, table, spectraDirectory, budget)
+    isempty(queue) && (println("nothing to compute"); return)
 
     if !isfile(table)
         open(table, "w") do io
@@ -315,11 +248,16 @@ function Run()
     end
 
     inflight = Ref(0.0)
+    running = Ref(0)
     released = Condition()
     finished = Ref(0)
+    failed = Ref(0)
     total = length(queue)
+    totalCost = sum(PointCost, queue)
+    finishedCost = Ref(0.0)
     start = time()
     radiusColumn = findfirst(==("m1_bulk_r"), ColumnNames())
+    Name(point) = @sprintf("N = %2d, g = %8.3f, η = %.3f, κ = %.2f", point.N, point.g, point.η, point.κ)
 
     @sync for worker in workers()
         @async while true
@@ -336,6 +274,12 @@ function Run()
             end
             isnothing(point) && break
 
+            running[] += 1
+            pointStart = time()
+            @printf("%s  start  %s  on worker %2d: %s, ~%.1f GB  (running %d, %.1f GB in use)\n",
+                    Stamp(), Name(point), worker, SectorText(point), PointMemory(point), running[], inflight[])
+            flush(stdout)
+
             try
                 row = remotecall_fetch(ComputePoint, worker, point, spectraDirectory,
                                        SECTOR_LABELS, WINDOWS)
@@ -343,27 +287,37 @@ function Run()
                     println(io, join(FormatValue.(row), "\t"))
                 end
                 finished[] += 1
+                finishedCost[] += PointCost(point)
                 elapsed = time() - start
-                @printf("[%5d/%d] N = %2d, g = %8.3f, η = %.3f, κ = %.2f: %6.1f s, gap %.4f, clean <|z|> %.4f  (elapsed %.2f h)\n",
-                        finished[], total, point.N, point.g, point.η, point.κ, row[6], row[8],
-                        row[radiusColumn], elapsed / 3600)
+                left = elapsed * (totalCost - finishedCost[]) / finishedCost[]
+                @printf("%s  done   %s  [%d/%d] in %s (diagonalisation %s): gap %.4f%s, clean <|z|> %.4f;  elapsed %s, left ~%s (ETA %s)\n",
+                        Stamp(), Name(point), finished[], total, Duration(time() - pointStart),
+                        Duration(row[6]), row[8], row[7] >= 0 ? @sprintf(", steady states %d", row[7]) : "",
+                        row[radiusColumn], Duration(elapsed), Duration(left),
+                        Dates.format(now() + Second(round(Int, left)), "yyyy-mm-dd HH:MM"))
             catch exception
                 if !(worker in workers())
                     # the worker died (typically out of memory): give the point back and retire
                     # this slot rather than letting it fail every remaining point in turn
-                    @warn "worker $worker died; point returned to the queue" point
+                    @warn "$(Stamp()): worker $worker died; point returned to the queue" point
                     push!(queue, point)
                     break
                 end
-                @warn "point failed" point exception
+                failed[] += 1
+                @warn "$(Stamp()): point failed" point exception
             finally
+                running[] -= 1
                 inflight[] -= PointMemory(point)
                 notify(released; all = true)
+                flush(stdout)
             end
         end
     end
 
-    println("done")
+    println("=" ^ 100)
+    @printf("%s  task %s finished: %d of %d points computed, %d failed, wall time %s\n",
+            Stamp(), TASK, finished[], total, failed[], Duration(time() - start))
+    finished[] + failed[] < total && println("  some points were returned to the queue by dead workers - run the task again")
 end
 
 Run()

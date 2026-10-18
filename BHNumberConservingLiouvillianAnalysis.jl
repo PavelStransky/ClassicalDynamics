@@ -28,7 +28,7 @@
 #                   Options --g --eta (comma lists; every combination), --kappa (default -20, 5,
 #                   0.3), --width W (2), --step (W/2), --sector m1 | m0, --minimum (30),
 #                   --realizations (8, 0 = none), --task (default: search every spectra directory;
-#                   a point no task has saved is computed by BHNumberConservingLiouvillianMap.jl points).
+#                   a point no task has saved is computed by BHNumberConservingLiouvillianPoint.jl).
 #
 # USAGE   julia -t 8 BHNumberConservingLiouvillianAnalysis.jl <command> [--N 14,16]
 # INPUT   $BH_RESULTS_DIR/spectra/<task>/... (default ~/results/bh/number-conserving/quantum/3)
@@ -295,8 +295,8 @@ function MovingWindow(Ns; g = -20.0, η = 5.0, κ = 0.3, task = nothing, sector 
     for N in Ns
         file = FindSpectrum(task, N, g, η; κ = κ, label = sector)
         if isnothing(file)
-            @printf("\nN = %d, g = %g, η = %g, κ = %g: no saved spectrum - compute it with\n    julia BHNumberConservingLiouvillianMap.jl points --g %g --eta %g --kappa %g --N %d\n",
-                    N, g, η, κ, g, η, κ, N)
+            @printf("\nN = %d, g = %g, η = %g, κ = %g: no saved spectrum - compute it with\n    julia BHNumberConservingLiouvillianPoint.jl --N %d --g %g --eta %g --kappa %g\n",
+                    N, g, η, κ, N, g, η, κ)
             continue
         end
         e = PerEigenvalue(ReadValues(file))

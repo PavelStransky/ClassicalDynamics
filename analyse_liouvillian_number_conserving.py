@@ -288,15 +288,18 @@ def moving_at(g, eta, kappa):
                             d[statistic] + d[f"{statistic}_err"], color=colour, alpha=0.2, lw=0)
             ax.plot(d["centre"], d[f"{statistic}_control"], "--", lw=1, color=colour)
     for ax, statistic in zip(axes[1:], ("r", "cos", "var")):
-        ax.axhline(GINIBRE[statistic], color="r", ls="--", lw=1)
+        ax.axhline(GINIBRE[statistic], color="r", ls="-.", lw=1)
         ax.axhline(POISSON[statistic], color="k", ls=":", lw=1)
         ax.set_ylabel(LABELS[statistic])
     axes[0].set_ylabel("eigenvalues in the band")
     axes[0].legend(fontsize=8)
-    axes[1].plot([], [], "k--", lw=1, label="elliptic Ginibre, same quantiles of Re λ")
-    axes[1].plot([], [], "r--", lw=1, label="Ginibre")
-    axes[1].plot([], [], "k:", lw=1, label="2D Poisson")
-    axes[1].legend(fontsize=8)
+    # the curves are drawn in the colour of their N; the legend shows only the line styles
+    axes[1].plot([], [], "o-", ms=2.5, lw=1, color="0.4", label="Liouvillian (colour = N; band: bootstrap error)")
+    axes[1].plot([], [], "--", lw=1, color="0.4",
+                 label="control: elliptic Ginibre cut at the same quantiles of Re λ (colour = N)")
+    axes[1].plot([], [], "r-.", lw=1, label="Ginibre law (bulk)")
+    axes[1].plot([], [], "k:", lw=1, label="2D Poisson law")
+    axes[1].legend(fontsize=7)
     axes[-1].set_xlabel(f"band centre Re λ  (band width {width:g}, step {step:g})")
     axes[0].set_title(f"g = {g:g}, η = {eta:g}, κ = {kappa:g}, sector {sector}")
     finish(f"quantum_{name}")
