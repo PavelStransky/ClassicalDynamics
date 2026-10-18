@@ -97,7 +97,7 @@ end
 # single step either, so it cannot be jittered (NaN makes the assertion below catch it).
 AxisStep(values) = length(values) <= 1 ? 0.0 : values isa AbstractRange ? step(values) : NaN
 
-const L = EnvironmentNumber("BH_L", 3)
+const L = EnvironmentNumber("BH_L", 8)
 const J = 1.0
 const SCAN = Symbol(get(ENV, "BH_SCAN", "eta"))          # :eta | :kappa | :modulation | :J
 
@@ -107,14 +107,14 @@ const MODULATION = EnvironmentNumber("BH_MODULATION", 0.0)
 
 const TRAJECTORIES = EnvironmentNumber("BH_TRAJECTORIES", 100)
 
-const RELAXATION_TIME = EnvironmentNumber("BH_RELAXATION_TIME", 20000.0)
-const INTEGRATION_TIME = EnvironmentNumber("BH_INTEGRATION_TIME", 25000.0)
+const RELAXATION_TIME = EnvironmentNumber("BH_RELAXATION_TIME", 30000.0)
+const INTEGRATION_TIME = EnvironmentNumber("BH_INTEGRATION_TIME", 40000.0)
 
 # The deviation vectors are switched on only SPIN_UP_TIME before the window opens and the
 # trajectory is integrated alone until then, so a long relaxation is nearly free (see
 # BHMapNumberConserving.jl): BH_RELAXATION_TIME=11000 BH_INTEGRATION_TIME=15000 costs 1.07 times
 # the default window, not 3 times.
-const SPIN_UP_TIME = EnvironmentNumber("BH_SPIN_UP_TIME", 2000.0)
+const SPIN_UP_TIME = EnvironmentNumber("BH_SPIN_UP_TIME", 5000.0)
 
 const SOLVER = Vern8()
 
@@ -122,10 +122,10 @@ const CHAOS_THRESHOLD = 1e-2
 const ZERO_THRESHOLD = 2e-3
 const STATIONARITY_THRESHOLD = 1e-2
 
-const G_VALUES = EnvironmentAxis("BH_G", LinRange(-50.0, -2.0, 241))
+const G_VALUES = EnvironmentAxis("BH_G", LinRange(-50.0, -2.0, 121))
 
 const Y_VALUES = EnvironmentAxis("BH_Y",
-    SCAN === :eta ? LinRange(0.0, 6.0, 241) :
+    SCAN === :eta ? LinRange(0.0, 6.0, 121) :
     SCAN === :kappa ? LinRange(0.0, 1.5, 301) :
     SCAN === :modulation ? LinRange(0.0, 1.0, 201) :
     SCAN === :J ? exp.(LinRange(log(0.02), log(6.0), 121)) :
@@ -296,7 +296,7 @@ end
 # flattened (g, y) grid. A cell is TRAJECTORIES full spectra; on the desktop (i9-13900HX) one
 # trajectory of the default integration window costs about 1 CPU-s at L = 3, so a cell is roughly
 # 2 min and a block of 20 about 40 min, before the JULIA_CPU_TARGET=generic penalty.
-const CELLS_PER_TASK = EnvironmentNumber("BH_CELLS_PER_TASK", 4)
+const CELLS_PER_TASK = EnvironmentNumber("BH_CELLS_PER_TASK", 1)
 
 const N_Y = length(Y_VALUES)
 const TOTAL_CELLS = length(G_VALUES) * N_Y
