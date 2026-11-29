@@ -62,11 +62,11 @@ CHAOTIC_CLASSES = (3, 4)
 TOLERANCE = 0.08
 
 PATH = sys.argv[1] if len(sys.argv) > 1 else \
-    os.path.join(os.path.expanduser("~"), "results", "bh", "number-conserving", "5", "eta",
+    os.path.join(os.path.expanduser("~"), "results", "bh", "number-conserving", "4", "eta",
                  "J_1.000_k_0.300_e_3.000_m_0.000")
 
 AXIS_LABELS = {"eta": "$\\eta$", "kappa": "$\\kappa$", "modulation": "rate modulation",
-               "J": "$J$ ($g$, $\\eta$, $\\kappa$ fixed)"}
+               "J": "$J$ ($U$, $\\eta$, $\\kappa$ fixed)"}
 CLASS_NAMES = {-1: "undetermined", 0: "fixed point", 1: "limit cycle", 2: "torus",
                3: "chaotic", 4: "hyperchaotic", 5: "neutral (no contraction)"}
 
@@ -96,6 +96,7 @@ META = read_metadata(PATH)
 L = META["L"]
 SCAN = META["scan"]
 gs = META["gValues"]
+Us = gs / 2     # the maps are drawn against U = g/2; files and parameters.txt stay in g
 ys = META["yValues"]
 STEM = f"nc_{SCAN}_{L}"
 
@@ -190,7 +191,7 @@ for gi, g in enumerate(gs):
             dimension_chaotic[gi, yi] = np.mean(data[chaotic, COLUMN_DIMENSION])
 
 
-def PlotThreshold(ax=None, add_legend=True):
+def PlotThreshold(ax=None, add_legend=False):
     """The modulational-instability threshold g_c(y) of section 5, read from parameters.txt: the
     uniform dark state is linearly unstable to the left of it (g < g_c). It is the only analytic
     structure the note has, and the maps show that chaos begins well past it."""
@@ -201,33 +202,44 @@ def PlotThreshold(ax=None, add_legend=True):
     if not np.any(np.isfinite(threshold)):
         return
 
-    ax.plot(threshold, ys, color="white", lw=1.8, label="$\\S$5 threshold $g_c$")
+    ax.plot(threshold / 2, ys, color="white", lw=1.8, label="$\\S$5 threshold $U_c$")
 
     if add_legend:
         handles = [plt.Line2D([0], [0], color="white", lw=1.8,
-                              label="MI threshold $g_c$ (uniform state)")]
+                              label="MI threshold $U_c$ (uniform state)")]
         ax.legend(handles=handles, loc="upper left", fontsize=8)
 
 
 def Title(text):
-    return (f"{text}, L = {L}, J = {META['J']:g}, "
-            + (f"$\\kappa$ = {META['kappa']:g}" if SCAN != "kappa" else "")
-            + (f", $\\eta$ = {META['eta']:g}" if SCAN != "eta" else "")
-            + (f", mod = {META['modulation']:g}" if SCAN != "modulation" else ""))
+    """The fixed constants of the plane; the swept one is left out, and so is a zero modulation
+    (uniform rates, the default). The modulation scan runs at kappa = 0 although parameters.txt
+    records the nominal kappa, so that case is written out explicitly."""
+    parts = [text, f"L = {L}"]
+    if SCAN != "J":
+        parts.append(f"J = {META['J']:g}")
+    if SCAN == "modulation":
+        parts.append("$\\kappa$ = 0")
+    elif SCAN != "kappa":
+        parts.append(f"$\\kappa$ = {META['kappa']:g}")
+    if SCAN != "eta":
+        parts.append(f"$\\eta$ = {META['eta']:g}")
+    if SCAN != "modulation" and META["modulation"] != 0:
+        parts.append(f"mod = {META['modulation']:g}")
+    return ", ".join(parts)
 
 
 def PlotMap(values, label, title, name, cmap=CMAP, vmin=None, vmax=None, norm=None):
     """Colormesh of `values` over the (g, y) plane with the section-5 threshold on top, saved as
     name_STEM.png / .pdf."""
     plt.figure(figsize=FIGSIZE)
-    plt.pcolormesh(gs, ys, np.transpose(values), cmap=cmap, shading="auto",
+    plt.pcolormesh(Us, ys, np.transpose(values), cmap=cmap, shading="auto",
                    vmin=vmin, vmax=vmax, norm=norm)
     plt.colorbar(label=label)
     PlotThreshold()
     plt.title(Title(title))
-    plt.xlabel("$g$")
+    plt.xlabel("$U$")
     plt.ylabel(AXIS_LABELS.get(SCAN, SCAN))
-    plt.xlim(gs[0], gs[-1])
+    plt.xlim(Us[0], Us[-1])
     plt.ylim(ys[0], ys[-1])
     plt.tight_layout()
     plt.savefig(f"{name}_{STEM}.png", dpi=150)
@@ -242,16 +254,16 @@ def PlotClasses():
     colors = ["0.6", "#4477aa", "#66ccee", "#228833", "#ee6677", "#aa3377", "#ccbb44"]
 
     plt.figure(figsize=FIGSIZE)
-    plt.pcolormesh(gs, ys, np.transpose(dominant_class), shading="auto",
+    plt.pcolormesh(Us, ys, np.transpose(dominant_class), shading="auto",
                    cmap=ListedColormap(colors),
                    norm=BoundaryNorm([c - 0.5 for c in codes] + [codes[-1] + 0.5], len(codes)))
     colorbar = plt.colorbar(ticks=codes)
     colorbar.ax.set_yticklabels([CLASS_NAMES[c] for c in codes])
     PlotThreshold()
     plt.title(Title("dominant attractor type"))
-    plt.xlabel("$g$")
+    plt.xlabel("$U$")
     plt.ylabel(AXIS_LABELS.get(SCAN, SCAN))
-    plt.xlim(gs[0], gs[-1])
+    plt.xlim(Us[0], Us[-1])
     plt.ylim(ys[0], ys[-1])
     plt.tight_layout()
     plt.savefig(f"attractor_type_{STEM}.png", dpi=150)
@@ -271,16 +283,16 @@ def PlotAttractors():
     counts = list(range(1, top + 1))
 
     plt.figure(figsize=FIGSIZE)
-    plt.pcolormesh(gs, ys, np.transpose(np.minimum(attractors, top)), shading="auto",
+    plt.pcolormesh(Us, ys, np.transpose(np.minimum(attractors, top)), shading="auto",
                    cmap=ListedColormap(colors),
                    norm=BoundaryNorm([c - 0.5 for c in counts] + [top + 0.5], top))
     colorbar = plt.colorbar(ticks=counts, label="coexisting attractors")
     colorbar.ax.set_yticklabels([str(c) for c in counts[:-1]] + [f"$\\geq${top}"])
     PlotThreshold()
     plt.title(Title("multistability"))
-    plt.xlabel("$g$")
+    plt.xlabel("$U$")
     plt.ylabel(AXIS_LABELS.get(SCAN, SCAN))
-    plt.xlim(gs[0], gs[-1])
+    plt.xlim(Us[0], Us[-1])
     plt.ylim(ys[0], ys[-1])
     plt.tight_layout()
     plt.savefig(f"attractors_{STEM}.png", dpi=150)
