@@ -62,7 +62,7 @@ CHAOTIC_CLASSES = (3, 4)
 TOLERANCE = 0.08
 
 PATH = sys.argv[1] if len(sys.argv) > 1 else \
-    os.path.join(os.path.expanduser("~"), "results", "bh", "number-conserving", "4", "eta",
+    os.path.join(os.path.expanduser("~"), "results", "bh", "number-conserving", "3", "eta",
                  "J_1.000_k_0.300_e_3.000_m_0.000")
 
 AXIS_LABELS = {"eta": "$\\eta$", "kappa": "$\\kappa$", "modulation": "rate modulation",
@@ -303,7 +303,7 @@ def PlotAttractors():
 PlotMap(chaotic_fraction, "chaotic fraction", "fraction of initial conditions reaching chaos",
         "chaotic_fraction", vmin=0, vmax=1)
 PlotMap(lyapunov_max, "$\\lambda_\\max$", "largest exponent found", "lyapunov_max",
-        cmap=plt.get_cmap("coolwarm"),
+        cmap=plt.get_cmap("seismic"),
         norm=TwoSlopeNorm(vcenter=0.0, vmin=min(-1e-6, np.nanmin(lyapunov_max)),
                           vmax=max(1e-6, np.nanmax(lyapunov_max))))
 PlotMap(lyapunov_chaotic, "$\\langle\\lambda_\\max\\rangle$ over chaotic trajectories",
